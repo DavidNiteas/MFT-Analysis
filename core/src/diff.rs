@@ -450,6 +450,7 @@ mod tests {
             volume_serial: 0xAAAA,
             bytes_per_cluster: 4096,
             record_count: 0,
+            total_size: 0,
             note: String::new(),
         }
     }

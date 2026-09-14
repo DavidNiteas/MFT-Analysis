@@ -73,13 +73,131 @@ body {
   flex: 1;
 }
 
-.topbar {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
+/* 应用壳：左侧 ActivityBar + 工作区 + 底部状态栏 */
+.app-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.activitybar {
+  flex: none;
+  width: 64px;
+  background: var(--bg2);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  padding: 6px 0;
+}
+
+.ab-top {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ab-bottom {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ab-btn {
+  background: none;
+  border: none;
+  border-left: 2px solid transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 8px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.ab-btn:hover {
+  color: var(--text);
+  background: var(--mini-hover-bg);
+}
+
+.ab-btn.on {
+  color: var(--link);
+  border-left-color: var(--accent-border);
+  background: var(--bg3);
+}
+
+.ab-label {
+  white-space: nowrap;
+}
+
+.ab-emoji {
+  font-size: 15px;
+  line-height: 1;
+}
+
+/* ── 底部状态栏 ── */
+.statusbar {
+  flex: none;
+  height: 28px;
+  border-top: 1px solid var(--border);
+  background: var(--bg2);
   display: flex;
   align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
+  padding: 0 10px;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.sb-left {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.sb-op {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.sb-op progress {
+  width: 140px;
+  height: 12px;
+}
+
+.sb-op-label {
+  color: var(--text);
+}
+
+.sb-op-text,
+.sb-text {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-text.error {
+  color: var(--error);
+}
+
+.sb-right {
+  flex: none;
+  max-width: 55%;
+  color: var(--muted2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-left: 1px solid var(--border);
+  padding-left: 12px;
 }
 
 input {
@@ -112,27 +230,7 @@ button.act:hover {
   background: var(--accent-bg-hover);
 }
 
-.prog {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted2);
-}
-
 .status {
-  color: var(--muted);
-}
-
-.status.error {
-  color: var(--error);
-}
-
-.empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
   color: var(--muted);
 }
 
@@ -457,15 +555,259 @@ td.path {
   text-align: right;
 }
 
-/* ── 快照库 / 演化分析 ── */
+.workspace {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
 
-.snap-modal {
-  width: 760px;
-  max-width: 94vw;
-  max-height: 88vh;
+/* 工作区页面容器：常驻挂载，由 App 内联 style 控制显隐 */
+.ws-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+/* ── 工作区（标签页 + 内容）── */
+
+.workbench {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.wtabbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px 0;
+  background: var(--bg2);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.wtab {
+  background: none;
+  border: 1px solid transparent;
+  border-bottom: none;
+  color: var(--muted);
+  padding: 4px 12px;
+  cursor: pointer;
+  border-radius: 4px 4px 0 0;
+  font-size: 13px;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.wtab:hover {
+  color: var(--text);
+  background: var(--mini-hover-bg);
+}
+
+.wtab.on {
+  color: var(--text);
+  font-weight: 600;
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.wtab-plus {
+  color: var(--link);
+}
+
+.wb-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  gap: 6px;
+}
+
+.wb-empty-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+button.act.big {
+  padding: 6px 22px;
+  font-size: 14px;
+}
+
+.wb-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-tabcontent {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── 快照库分析：三栏布局 ── */
+
+.lib-3col {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.lib-left {
+  flex: none;
+  width: 300px;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  min-height: 0;
+}
+
+.lib-left-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.lib-left-head button.mini {
+  margin-left: 0;
+}
+
+.lib-meta {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lib-list {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+}
+
+.lib-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+}
+
+.lib-row:hover {
+  background: var(--bg3);
+}
+
+.lib-row.sel {
+  background: var(--accent-bg);
+  color: #fff;
+}
+
+.lib-row.sel .lib-row-sub,
+.lib-row.sel .lib-row-drive {
+  color: #dce6f5;
+}
+
+.lib-row input[type='checkbox'] {
+  flex: none;
+  accent-color: var(--accent-bg);
+}
+
+.lib-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.lib-row-time {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.lib-row-sub {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lib-row-drive {
+  flex: none;
+  color: var(--muted2);
+  font-size: 12px;
+}
+
+.lib-left-foot {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.lib-left-foot button.act {
+  flex: 1;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+.lib-content {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── 覆盖页通用 ── */
+
+.overlay-body {
+  padding: 4px 0;
+}
+
+.overlay-actions {
+  display: flex;
+  gap: 10px;
+  padding: 10px 14px 4px;
+}
+
+.overlay-wide {
+  max-width: 980px;
+  width: 90vw;
+}
+
+.status.error {
+  color: var(--error);
+}
+
+.snap-panel-body {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.snap-panel-body > .snap-listbox {
+  flex: 1;
+  min-height: 0;
 }
 
 .snap-librow {
@@ -519,7 +861,7 @@ td.path {
   font-weight: 600;
   position: sticky;
   top: 0;
-  background: var(--modal-bg);
+  background: var(--bg);
 }
 
 .snap-table .path {

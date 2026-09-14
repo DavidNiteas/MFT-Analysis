@@ -12,9 +12,9 @@
 
 无任何 flag 的默认行为 = `cargo check --workspace`（最轻动作，保持零回归）。
 
-维度矩阵与产物（落 bin_release/，命名 {mode}-{face}）：
-  release    × desktop → bin_release/release-desktop.exe      （嵌入完整前端 dist）
-  alpha-test × desktop → bin_release/alpha-test-desktop.exe    （测试产物，可覆盖）
+维度矩阵与产物（落 bin_release/）：
+  release    × desktop → bin_release/mft-analysis-studio.exe   （正式发布名，嵌入完整前端 dist）
+  alpha-test × desktop → bin_release/alpha-test-desktop.exe    （测试产物，命名 {mode}-{face}，可覆盖）
 
 前端 dist 增量门：UI 源 hash（UI_PATTERNS）未变且 dist/index.html 存在 → 跳过 npm build。
 alpha-test 的热更新编排（外挂 dist 同步 + 增量状态机）见 bin_test/build-test.py。
@@ -199,7 +199,9 @@ def _matrix_build(mode: str, features: str, side: str, check: bool = False) -> i
     for face in faces:
         if _cargo_build(mode) != 0:
             return 1
-        if not _stage_binary(f"{mode}-{face}"):
+        # release 用正式发布名，其余模式仍用 {mode}-{face}
+        staged_name = STUDIO_PACKAGE if mode == "release" else f"{mode}-{face}"
+        if not _stage_binary(staged_name):
             return 1
     return 0
 

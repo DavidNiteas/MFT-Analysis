@@ -16,11 +16,10 @@
 Thumbs.db
 .DS_Store
 
-# 可执行文件（构建产物，一律不入库）
+# 可执行文件（构建产物一律不入库；bin_release 的官方发布产物除外）
 *.exe
-
-# 编译产物目录（官方 staging）
-/bin_release
+!bin_release/mft-analysis-studio.exe
+/bin_release/.ui-state.json
 
 # Python 缓存
 __pycache__/

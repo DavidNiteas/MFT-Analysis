@@ -47,6 +47,9 @@ pub struct SnapshotMeta {
     /// 用户备注
     #[serde(default)]
     pub note: String,
+    /// 全部记录自身大小之和（卷总占用近似值）。0 = 旧格式快照未记录
+    #[serde(default)]
+    pub total_size: u64,
 }
 
 /// 索引中的一条快照目录项
@@ -505,6 +508,7 @@ mod tests {
             volume_serial: 0x1234,
             bytes_per_cluster: 4096,
             record_count: 0,
+            total_size: 0,
             note: String::new(),
         }
     }
