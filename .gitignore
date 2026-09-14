@@ -15,3 +15,12 @@
 /shot*.png
 Thumbs.db
 .DS_Store
+
+# 可执行文件（构建产物，一律不入库）
+*.exe
+
+# 编译产物目录（官方 staging）
+/bin_release
+
+# Python 缓存
+__pycache__/

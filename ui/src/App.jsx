@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api.js'
+import SnapshotModal from './snapshots.jsx'
 
 const MFT_ROOT = 5
 
@@ -104,6 +105,8 @@ const I18N = {
     exportCsvTitle: '把当前列表导出为 CSV（UTF-8）',
     pieAnalyze: '饼图分析',
     pieAnalyzeTitle: '按文件名 / 后缀聚合绘制子树文件占用饼图',
+    snapBtn: '快照 / 演化',
+    snapTitle: '保存快照到 .mfta、加载快照、演化分析（新增/删除/移动、目录占用时间线）',
     recon: (used, scanned, diff) =>
       `磁盘已用 ${used} · 已统计 ${scanned} · 差额 ${diff}（NTFS 元数据 / MFT 保留区 / 未归属簇）`,
     truncatedWarn: '⚠ 该目录文件数过多，统计已截断，结果可能不完整。',
@@ -164,6 +167,8 @@ const I18N = {
     exportCsvTitle: 'Export the current list as CSV (UTF-8)',
     pieAnalyze: 'Pie Analysis',
     pieAnalyzeTitle: 'Pie chart of subtree file usage by file name / extension',
+    snapBtn: 'Snapshots / Evolution',
+    snapTitle: 'Save snapshots to .mfta, load snapshots, evolution analysis (added/deleted/moved, directory size timeline)',
     recon: (used, scanned, diff) =>
       `Disk used ${used} · accounted ${scanned} · gap ${diff} (NTFS metadata / MFT reserved / unattributed clusters)`,
     truncatedWarn: '⚠ Too many files in this directory; statistics were truncated and may be incomplete.',
@@ -360,6 +365,7 @@ export default function App() {
   const [filesLoading, setFilesLoading] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null) // { x, y, path, isDir, record }
   const [pie, setPie] = useState(null) // { kind: 'dir' | 'files', record }
+  const [snapOpen, setSnapOpen] = useState(false) // 快照库面板
   const [showFiles, setShowFiles] = useState(false)
   const showFilesRef = useRef(false)
   const selectedIsDirRef = useRef(true)
@@ -782,6 +788,11 @@ export default function App() {
             {t.refresh}
           </button>
         )}
+        {!scanning && (
+          <button className="act" onClick={() => setSnapOpen(true)} title={t.snapTitle}>
+            {t.snapBtn}
+          </button>
+        )}
         <button
           className="mini"
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
@@ -911,6 +922,15 @@ export default function App() {
         </div>
       )}
       {pie && <PieModal pie={pie} t={t} onClose={() => setPie(null)} />}
+      {snapOpen && (
+        <SnapshotModal
+          lang={lang}
+          canSave={ready}
+          selPath={selected != null ? selPath : chainToPath(crumbs)}
+          onLoaded={() => loadTree(MFT_ROOT).catch(() => {})}
+          onClose={() => setSnapOpen(false)}
+        />
+      )}
     </div>
   )
 }

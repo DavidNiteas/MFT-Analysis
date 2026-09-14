@@ -59,6 +59,7 @@ struct ScanDoneDto {
     bytes_per_cluster: u64,
     record_size: u64,
     mft_byte_offset: u64,
+    volume_serial: u64,
     cancelled: bool,
 }
 
@@ -115,9 +116,13 @@ extern "system" {
 struct AppState {
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<mft::ScanProgress>>,
-    /// 最近一次扫描结果；None 表示未扫描/已清空。
+    /// 最近一次扫描结果（或已加载的快照）；None 表示未扫描/已清空。
     nodes: Arc<RwLock<Option<Arc<HashMap<u64, Node>>>>>,
     drive: Arc<RwLock<char>>,
+    /// 当前扫描/快照对应卷的序列号
+    volume_serial: Arc<RwLock<u64>>,
+    /// 当前扫描/快照的每簇字节数
+    bytes_per_cluster: Arc<RwLock<u64>>,
     scanning: Arc<AtomicBool>,
 }
 
@@ -145,6 +150,8 @@ fn scan_start(
     };
     *state.nodes.write().unwrap() = None;
     *state.drive.write().unwrap() = info.drive;
+    *state.volume_serial.write().unwrap() = info.volume_serial;
+    *state.bytes_per_cluster.write().unwrap() = info.bytes_per_cluster;
 
     let cancel = state.cancel.clone();
     let progress = state.progress.clone();
@@ -165,6 +172,7 @@ fn scan_start(
                     bytes_per_cluster: info.bytes_per_cluster,
                     record_size: info.record_size,
                     mft_byte_offset: info.mft_byte_offset,
+                    volume_serial: info.volume_serial,
                     cancelled,
                 };
                 let _ = app.emit("scan-done", dto);
@@ -585,12 +593,149 @@ fn get_path(nodes: &HashMap<u64, Node>, record: u64, drive: char) -> String {
     }
 }
 
+// ── .mfta 快照与演化分析 ──
+
+#[derive(Serialize, Clone)]
+struct SnapshotEntryDto {
+    index: usize,
+    captured_at_ms: u64,
+    drive: String,
+    volume_serial: u64,
+    record_count: u64,
+    note: String,
+}
+
+fn entry_dto(index: usize, meta: &mft::mfta::SnapshotMeta) -> SnapshotEntryDto {
+    SnapshotEntryDto {
+        index,
+        captured_at_ms: meta.captured_at_ms,
+        drive: meta.drive.clone(),
+        volume_serial: meta.volume_serial,
+        record_count: meta.record_count,
+        note: meta.note.clone(),
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 默认快照库路径：文档\MFT-Analysis\snapshots.mfta
+#[tauri::command]
+fn snapshot_default_path() -> Result<String, String> {
+    Ok(documents_dir()?
+        .join("MFT-Analysis")
+        .join("snapshots.mfta")
+        .to_string_lossy()
+        .into_owned())
+}
+
+/// 把当前扫描结果作为一个快照写入 .mfta：文件不存在则创建，已存在则追加。
+#[tauri::command]
+fn snapshot_save(
+    state: State<'_, AppState>,
+    path: String,
+    note: String,
+) -> Result<SnapshotEntryDto, String> {
+    let nodes = current_nodes(&state)?;
+    let drive = *state.drive.read().unwrap();
+    let meta = mft::mfta::SnapshotMeta {
+        captured_at_ms: now_ms(),
+        drive: drive.to_string(),
+        volume_serial: *state.volume_serial.read().unwrap(),
+        bytes_per_cluster: *state.bytes_per_cluster.read().unwrap(),
+        record_count: 0, // 由 append_snapshot 按实际记录数填充
+        note,
+    };
+
+    let p = std::path::Path::new(&path);
+    let mut writer = if p.exists() {
+        mft::mfta::MftaWriter::open_append(p)?
+    } else {
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
+        }
+        mft::mfta::MftaWriter::create(p)?
+    };
+    writer.append_snapshot(&meta, &nodes)?;
+    let last = writer.entries().last().unwrap();
+    Ok(entry_dto(last.index, &last.meta))
+}
+
+/// 列出 .mfta 中的所有快照
+#[tauri::command]
+fn snapshot_list(path: String) -> Result<Vec<SnapshotEntryDto>, String> {
+    let list = mft::mfta::list_snapshots(std::path::Path::new(&path))?;
+    Ok(list
+        .iter()
+        .map(|e| entry_dto(e.index, &e.meta))
+        .collect())
+}
+
+/// 加载 .mfta 中的第 index 个快照为当前分析对象（替换现有扫描结果）
+#[tauri::command]
+fn snapshot_load(
+    state: State<'_, AppState>,
+    path: String,
+    index: usize,
+) -> Result<SnapshotEntryDto, String> {
+    let (meta, nodes) = mft::mfta::load_snapshot(std::path::Path::new(&path), index)?;
+    *state.nodes.write().unwrap() = Some(Arc::new(nodes));
+    if let Some(c) = meta.drive.chars().next() {
+        *state.drive.write().unwrap() = c;
+    }
+    *state.volume_serial.write().unwrap() = meta.volume_serial;
+    *state.bytes_per_cluster.write().unwrap() = meta.bytes_per_cluster;
+    Ok(entry_dto(index, &meta))
+}
+
+/// 对比 .mfta 中两个快照，返回演化差异报告
+#[tauri::command]
+fn diff_snapshots(
+    path: String,
+    index_a: usize,
+    index_b: usize,
+) -> Result<mft::diff::DiffReport, String> {
+    let p = std::path::Path::new(&path);
+    let (meta_a, nodes_a) = mft::mfta::load_snapshot(p, index_a)?;
+    let (meta_b, nodes_b) = mft::mfta::load_snapshot(p, index_b)?;
+    mft::diff::diff_snapshots(&meta_a, &nodes_a, &meta_b, &nodes_b)
+}
+
+/// 两个快照之间各目录的子树占用增量
+#[tauri::command]
+fn dir_deltas(
+    path: String,
+    index_a: usize,
+    index_b: usize,
+) -> Result<Vec<mft::diff::DirDelta>, String> {
+    let p = std::path::Path::new(&path);
+    let (meta_a, nodes_a) = mft::mfta::load_snapshot(p, index_a)?;
+    let (meta_b, nodes_b) = mft::mfta::load_snapshot(p, index_b)?;
+    mft::diff::dir_deltas(&meta_a, &nodes_a, &meta_b, &nodes_b)
+}
+
+/// 指定目录在各快照时点上的子树占用（时间线）
+#[tauri::command]
+fn dir_timeline(
+    path: String,
+    dir_path: String,
+    indices: Vec<usize>,
+) -> Result<Vec<mft::diff::TimelinePoint>, String> {
+    mft::diff::dir_timeline(std::path::Path::new(&path), &indices, &dir_path)
+}
+
 fn main() {
     let state = AppState {
         cancel: Arc::new(AtomicBool::new(false)),
         progress: Arc::new(Mutex::new(mft::ScanProgress::default())),
         nodes: Arc::new(RwLock::new(None)),
         drive: Arc::new(RwLock::new('C')),
+        volume_serial: Arc::new(RwLock::new(0)),
+        bytes_per_cluster: Arc::new(RwLock::new(0)),
         scanning: Arc::new(AtomicBool::new(false)),
     };
 
@@ -610,7 +755,14 @@ fn main() {
             reveal_in_explorer,
             open_dir,
             list_drives,
-            export_text
+            export_text,
+            snapshot_default_path,
+            snapshot_save,
+            snapshot_list,
+            snapshot_load,
+            diff_snapshots,
+            dir_deltas,
+            dir_timeline
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

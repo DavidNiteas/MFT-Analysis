@@ -1,0 +1,4 @@
+# 忽略 bin_test 下全部生成物；build-test.py 与本文件保持追踪
+*
+!.gitignore
+!build-test.py

@@ -21,3 +21,16 @@ export const getFilesPie = (record, byExt, k) =>
 
 export const onScanDone = (cb) => listen('scan-done', (e) => cb(e.payload))
 export const onScanError = (cb) => listen('scan-error', (e) => cb(e.payload))
+
+// ── .mfta 快照与演化分析 ──
+export const snapshotDefaultPath = () => invoke('snapshot_default_path')
+export const snapshotSave = (path, note) => invoke('snapshot_save', { path, note })
+export const snapshotList = (path) => invoke('snapshot_list', { path })
+export const snapshotLoad = (path, index) =>
+  invoke('snapshot_load', { path, index: Number(index) })
+export const diffSnapshots = (path, indexA, indexB) =>
+  invoke('diff_snapshots', { path, indexA: Number(indexA), indexB: Number(indexB) })
+export const dirDeltas = (path, indexA, indexB) =>
+  invoke('dir_deltas', { path, indexA: Number(indexA), indexB: Number(indexB) })
+export const dirTimeline = (path, dirPath, indices) =>
+  invoke('dir_timeline', { path, dirPath, indices: indices.map(Number) })

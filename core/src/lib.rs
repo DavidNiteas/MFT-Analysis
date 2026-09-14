@@ -12,11 +12,22 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
+pub mod diff;
+pub mod mfta;
+
+/// $MFT 中根目录的记录号
+pub const MFT_ROOT_REC: u64 = 5;
+
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
 
 #[derive(Debug, Clone, Default)]
 pub struct Node {
     pub parent: u64,
+    /// 本记录的 USN 序列号（记录头 0x10，u16）。删除后记录被复用时会递增，
+    /// 是跨快照区分"同一个文件"与"记录被新文件复用"的依据。
+    pub seq: u16,
+    /// 父引用中的父记录 USN 序列号（高16位）
+    pub parent_seq: u16,
     pub name: String,
     pub self_size: u64,
     pub subtree_size: u64,
@@ -56,6 +67,8 @@ pub struct VolumeInfo {
     pub bytes_per_cluster: u64,
     pub record_size: u64,
     pub mft_byte_offset: u64,
+    /// 卷序列号（Boot Sector 0x48，u64），用于 .mfta 快照的卷身份标识
+    pub volume_serial: u64,
 }
 
 /// 已打开的卷句柄（含解析出的卷参数），用于在扫描线程间传递。
@@ -96,6 +109,7 @@ pub fn open_volume(drive: char) -> Result<VolumeHandle, String> {
         1u64 << (-mft_record_clusters as u64)
     };
     let mft_byte_offset = mft_start_lcn * bytes_per_cluster;
+    let volume_serial = u64::from_le_bytes(boot[0x48..0x50].try_into().unwrap());
 
     Ok(VolumeHandle {
         file,
@@ -104,6 +118,7 @@ pub fn open_volume(drive: char) -> Result<VolumeHandle, String> {
             bytes_per_cluster,
             record_size,
             mft_byte_offset,
+            volume_serial,
         },
     })
 }
@@ -396,7 +411,7 @@ fn apply_fixups(buf: &mut [u8], record_size: usize) -> bool {
     true
 }
 
-fn compute_subtree_sizes(nodes: &mut HashMap<u64, Node>) {
+pub(crate) fn compute_subtree_sizes(nodes: &mut HashMap<u64, Node>) {
     let keys: Vec<u64> = nodes.keys().copied().collect();
     let mut memo: HashMap<u64, u64> = HashMap::new();
 
@@ -618,12 +633,14 @@ fn parse_record(
     let is_dir = (flags & 0x02) != 0;
     let mut node = Node {
         is_dir,
+        // 记录自身的 USN 序列号（记录头 0x10，u16）
+        seq: u16::from_le_bytes([buf[0x10], buf[0x11]]),
         ..Default::default()
     };
     let mut got_name = false;
     // 部分记录只有 DOS 8.3 短文件名（长名含 Win32 非法字符，如 AMD 驱动解压目录），
     // 不能把整条记录丢弃——记下作为兜底。
-    let mut dos_fallback: Option<(u64, String, u64, u64)> = None;
+    let mut dos_fallback: Option<(u64, u16, String, u64, u64)> = None;
 
     let mut attr_offset = u16::from_le_bytes([buf[0x14], buf[0x15]]) as usize;
     loop {
@@ -651,6 +668,8 @@ fn parse_record(
             }
 
             let parent_ref = u64::from_le_bytes(buf[c..c + 8].try_into().unwrap_or([0u8; 8]));
+            let parent = parent_ref & 0xFFFFFFFFFFFF; // 低48位：父记录号
+            let parent_seq = (parent_ref >> 48) as u16; // 高16位：父记录 USN 序列号
             let name_len = buf[c + 0x40] as usize;
             let name_type = buf[c + 0x41];
 
@@ -671,17 +690,17 @@ fn parse_record(
                     continue;
                 }
 
-                let parent = parent_ref & 0xFFFFFFFFFFFF; // 低48位
                 let alloc = u64::from_le_bytes(buf[c + 0x28..c + 0x30].try_into().unwrap());
                 let real = u64::from_le_bytes(buf[c + 0x30..c + 0x38].try_into().unwrap());
                 if name_type != 2 {
                     node.parent = parent;
+                    node.parent_seq = parent_seq;
                     node.name = name;
                     node.dbg_fn_alloc = alloc;
                     node.dbg_fn_real = real;
                     got_name = true;
                 } else if dos_fallback.is_none() {
-                    dos_fallback = Some((parent, name, alloc, real));
+                    dos_fallback = Some((parent, parent_seq, name, alloc, real));
                 }
             }
         }
@@ -691,8 +710,9 @@ fn parse_record(
 
     // 只有 DOS 8.3 名的记录：启用兜底名，避免整条记录丢失
     if !got_name {
-        if let Some((parent, name, alloc, real)) = dos_fallback.take() {
+        if let Some((parent, parent_seq, name, alloc, real)) = dos_fallback.take() {
             node.parent = parent;
+            node.parent_seq = parent_seq;
             node.name = name;
             node.dbg_fn_alloc = alloc;
             node.dbg_fn_real = real;
