@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt};
 
 const MAGIC: &[u8; 4] = b"MFTA";
 const BLOCK_MAGIC: &[u8; 4] = b"SNAP";
@@ -32,7 +33,7 @@ pub const FORMAT_VERSION: u16 = 1;
 const ZSTD_LEVEL: i32 = 6;
 
 /// 一个快照的元数据（JSON 存于块头与索引中）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotMeta {
     /// 快照采集时间（Unix 毫秒）
     pub captured_at_ms: u64,
@@ -213,16 +214,20 @@ fn read_index(file: &mut File) -> Result<Option<Vec<(u64, SnapshotMeta)>>, Strin
 /// 读取某块头中的压缩长度，推算块结束偏移。
 /// 块布局：SNAP(4) meta_len(4) meta raw_len(8) comp_len(8) zstd
 fn read_block_end(file: &mut File, offset: u64) -> Option<u64> {
-    file.seek(SeekFrom::Start(offset + 4)).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic).ok()?;
+    if &magic != BLOCK_MAGIC { return None; }
     let mut b4 = [0u8; 4];
     file.read_exact(&mut b4).ok()?;
     let meta_len = u32::from_le_bytes(b4) as u64;
-    file.seek(SeekFrom::Start(offset + 8 + meta_len + 8))
+    let length_at = offset.checked_add(16 + meta_len)?;
+    file.seek(SeekFrom::Start(length_at))
         .ok()?;
     let mut b8 = [0u8; 8];
     file.read_exact(&mut b8).ok()?;
     let comp_len = u64::from_le_bytes(b8);
-    Some(offset + 8 + meta_len + 16 + comp_len)
+    length_at.checked_add(8)?.checked_add(comp_len)
 }
 
 /// 顺序扫描所有快照块，重建索引（索引缺失/损坏时的兜底）。
@@ -320,16 +325,28 @@ pub struct MftaWriter {
 impl MftaWriter {
     /// 新建 .mfta 文件（覆盖同名文件）
     pub fn create(path: &Path) -> Result<Self, String> {
+        Self::initialize(path, false)
+    }
+
+    /// Atomically reserve the new library name, including against other Studio instances.
+    pub fn create_new(path: &Path) -> Result<Self, String> {
+        Self::initialize(path, true)
+    }
+
+    fn initialize(path: &Path, exclusive_name: bool) -> Result<Self, String> {
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
-            .truncate(true)
+            .share_mode(0)
+            .create_new(exclusive_name)
+            .create(!exclusive_name)
+            .truncate(!exclusive_name)
             .open(path)
             .map_err(|e| format!("无法创建 {}: {}", path.display(), e))?;
         file.write_all(MAGIC)
             .and_then(|_| file.write_all(&FORMAT_VERSION.to_le_bytes()))
             .map_err(|e| format!("写入文件头失败: {}", e))?;
+        write_index(&mut file, &[])?;
         Ok(Self {
             file,
             entries: Vec::new(),
@@ -341,6 +358,7 @@ impl MftaWriter {
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
+            .share_mode(0)
             .open(path)
             .map_err(|e| format!("无法打开 {}: {}", path.display(), e))?;
         check_header(&mut file)?;
@@ -419,6 +437,55 @@ impl MftaWriter {
 }
 
 // ── 读取端 ──
+
+/// Compact a saved library. Check the caller's listing before using a positional index.
+pub fn delete_snapshot(path: &Path, index: usize, expected: &[SnapshotMeta]) -> Result<(), String> {
+    let io = |e: std::io::Error| e.to_string();
+    // Deny concurrent writers, including another compactor, until the replace commits.
+    let mut src = OpenOptions::new().read(true).write(true).share_mode(1 | 4).open(path).map_err(io)?;
+    check_header(&mut src)?;
+    let raw = read_index(&mut src)?.ok_or("索引不完整，已取消删除")?;
+    if !raw.iter().map(|(_, m)| m).eq(expected) { return Err("库已变更，请重新打开".into()); }
+    if index >= raw.len() { return Err("快照序号越界".into()); }
+    let index_start = {
+        src.seek(SeekFrom::End(-4)).map_err(io)?;
+        let mut len = [0; 4];
+        src.read_exact(&mut len).map_err(io)?;
+        src.metadata().map_err(io)?.len() - u32::from_le_bytes(len) as u64
+    };
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new("."))).map_err(io)?;
+    src.rewind().map_err(io)?;
+    std::io::copy(&mut (&mut src).take(HEADER_SIZE), temp.as_file_mut()).map_err(io)?;
+    let mut entries = Vec::new();
+    let mut next = HEADER_SIZE;
+    for (i, (offset, meta)) in raw.into_iter().enumerate() {
+        let end = read_block_end(&mut src, offset).ok_or("快照块头损坏")?;
+        if offset != next || end > index_start { return Err("快照块边界损坏".into()); }
+        next = end;
+        if i == index { continue; }
+        let dst = temp.as_file_mut();
+        let start = dst.stream_position().map_err(io)?;
+        src.seek(SeekFrom::Start(offset)).map_err(io)?;
+        let copied = std::io::copy(&mut (&mut src).take(end - offset), dst).map_err(io)?;
+        if copied != end - offset { return Err("快照块被截断".into()); }
+        entries.push(SnapshotEntry { index: entries.len(), offset: start, end: start + copied, meta });
+    }
+    if next != index_start { return Err("索引未覆盖全部快照，已取消删除".into()); }
+    write_index(temp.as_file_mut(), &entries)?;
+    temp.as_file().sync_all().map_err(io)?;
+    let temp_path = temp.into_temp_path();
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+    // ReplaceFileW preserves the original file's ACL; never unlink the original first.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReplaceFileW(original: *const u16, replacement: *const u16, backup: *const u16,
+            flags: u32, exclude: *mut std::ffi::c_void, reserved: *mut std::ffi::c_void) -> i32;
+    }
+    let replaced = unsafe { ReplaceFileW(wide(path).as_ptr(), wide(&temp_path).as_ptr(), std::ptr::null(),
+        0, std::ptr::null_mut(), std::ptr::null_mut()) };
+    if replaced == 0 { return Err(format!("替换快照库失败: {}", std::io::Error::last_os_error())); }
+    Ok(())
+}
 
 /// 列出 .mfta 文件中的所有快照（只读索引，不加载记录）
 pub fn list_snapshots(path: &Path) -> Result<Vec<SnapshotEntry>, String> {
@@ -601,6 +668,29 @@ mod tests {
 
         std::fs::remove_file(&path).ok();
         std::fs::remove_dir(&dir).ok();
+    }
+
+    #[test]
+    fn delete_compacts_and_preserves_other_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("历史.mfta");
+        let mut w = MftaWriter::create(&path).unwrap();
+        for time in [1, 2, 3] { w.append_snapshot(&meta(time), &sample_nodes()).unwrap(); }
+        let listed: Vec<_> = w.entries().iter().map(|e| e.meta.clone()).collect();
+        assert!(delete_snapshot(&path, 1, &listed).is_err()); // writer still active
+        drop(w);
+        let before = std::fs::read(&path).unwrap();
+        assert!(delete_snapshot(&path, 3, &listed).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        delete_snapshot(&path, 1, &listed).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() < before.len() as u64);
+        for (i, time) in [1, 3].into_iter().enumerate() {
+            let (m, n) = load_snapshot(&path, i).unwrap();
+            assert_eq!(m.captured_at_ms, time);
+            assert_eq!(n[&20].subtree_size, 4196);
+        }
+        assert!(delete_snapshot(&path, 1, &listed).is_err()); // stale indexes
+        MftaWriter::open_append(&path).unwrap().append_snapshot(&meta(4), &sample_nodes()).unwrap();
     }
 
     #[test]

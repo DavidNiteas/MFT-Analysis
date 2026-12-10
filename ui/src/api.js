@@ -49,6 +49,9 @@ export const saveLibrary = (libId) => invoke('save_library', { libId: n(libId) }
 export const saveLibraryAs = (libId, dstPath) =>
   invoke('save_library_as', { libId: n(libId), dstPath })
 export const releaseLibrary = (libId) => invoke('release_library', { libId: n(libId) })
+export const deleteLibrarySnapshot = (libId, entry) => invoke('delete_library_snapshot', {
+  libId, index: entry.index, capturedAtMs: entry.captured_at_ms,
+})
 export const libraryEntryDataset = (libId, index) =>
   invoke('library_entry_dataset', { libId: n(libId), index: n(index) })
 

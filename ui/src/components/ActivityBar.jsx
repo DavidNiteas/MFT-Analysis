@@ -41,6 +41,7 @@ export default function ActivityBar({ lang, theme, active, onWorkspace, onToggle
   const items = [
     { id: 'scan', icon: <ScanIcon />, label: t.scanWs },
     { id: 'lib', icon: <LibIcon />, label: t.libWs },
+    { id: 'mcp', icon: <span aria-hidden="true">⚙</span>, label: 'MCP' },
   ]
   return (
     <div className="activitybar">

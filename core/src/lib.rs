@@ -14,6 +14,7 @@ use serde::Serialize;
 
 pub mod diff;
 pub mod mfta;
+pub mod query;
 
 /// $MFT 中根目录的记录号
 pub const MFT_ROOT_REC: u64 = 5;

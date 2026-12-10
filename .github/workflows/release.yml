@@ -1,0 +1,40 @@
+name: Publish Windows release
+
+on:
+  push:
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Select stable Rust
+        run: rustup default stable
+      - name: Install frontend dependencies
+        working-directory: ui
+        run: npm ci
+      - name: Build Studio and CLI
+        run: python build.py --mode release --features desktop --side both
+      - name: Test workspace
+        run: cargo test --locked --release --workspace
+      - name: Publish executables
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$env:GITHUB_REF_NAME"
+          bin_release/mft-analysis-studio.exe bin_release/mft-analysis-cli.exe
+          --repo "$env:GITHUB_REPOSITORY" --verify-tag --generate-notes

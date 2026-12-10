@@ -782,6 +782,11 @@ button.act.big {
   padding: 4px 0;
 }
 
+.mcp-settings { padding: 20px 28px; overflow: auto; max-width: 760px; }
+.mcp-settings fieldset { display: grid; gap: 14px; margin: 16px 0; border: 1px solid var(--border); padding: 16px; }
+.mcp-settings label { display: block; margin: 6px 0; }
+.mcp-settings input[readonly] { width: min(360px, 70%); }
+
 .overlay-actions {
   display: flex;
   gap: 10px;

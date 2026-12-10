@@ -32,6 +32,7 @@ from pathlib import Path
 
 # ------------------------- 项目常量 -------------------------
 STUDIO_PACKAGE = "mft-analysis-studio"   # Tauri 应用包（编译目标）
+CLI_BINARY = "mft-analysis-cli"          # core 包的控制台入口
 MANIFEST = "Cargo.toml"                  # workspace 根清单
 UI_DIR = "ui"                            # 前端源码目录（vite outDir=../dist）
 DIST_INDEX = "dist/index.html"           # 相对仓库根
@@ -134,13 +135,13 @@ def _require_dist() -> bool:
 
 def _cargo_build(mode: str) -> int:
     """cargo release 构建 Tauri 应用；dist 由 tauri-build 在编译期嵌入。"""
-    cmd = ["cargo", "build", "--release", "--manifest-path", MANIFEST, "-p", STUDIO_PACKAGE]
+    cmd = ["cargo", "build", "--release", "--manifest-path", MANIFEST, "-p", STUDIO_PACKAGE, "-p", "mft-analysis-core", "--bins"]
     print(f"[build-system] {subprocess.list2cmdline(cmd)}", flush=True)
     return subprocess.call(cmd, cwd=REPO_ROOT, env=_clear_proxy(os.environ))
 
 
 def _cargo_check(face: str) -> int:
-    cmd = ["cargo", "check", "--manifest-path", MANIFEST, "-p", STUDIO_PACKAGE]
+    cmd = ["cargo", "check", "--manifest-path", MANIFEST, "-p", STUDIO_PACKAGE, "-p", "mft-analysis-core", "--bins"]
     features, _ = FEATURE_FACES[face]
     if features is not None:
         cmd.extend(["--features", features])
@@ -148,9 +149,9 @@ def _cargo_check(face: str) -> int:
     return subprocess.call(cmd, cwd=REPO_ROOT, env=_clear_proxy(os.environ))
 
 
-def _stage_binary(staged_name: str) -> bool:
+def _stage_binary(staged_name: str, binary: str = STUDIO_PACKAGE) -> bool:
     """编译 → 立即复制重命名到产物目录（多 face 同名冲突时逐个 stage）。"""
-    source = REPO_ROOT / "target" / "release" / f"{STUDIO_PACKAGE}{_exe_suffix()}"
+    source = REPO_ROOT / "target" / "release" / f"{binary}{_exe_suffix()}"
     if not source.is_file():
         print(f"[build-system] error: built binary not found: {source}", flush=True)
         return False
@@ -202,6 +203,8 @@ def _matrix_build(mode: str, features: str, side: str, check: bool = False) -> i
         # release 用正式发布名，其余模式仍用 {mode}-{face}
         staged_name = STUDIO_PACKAGE if mode == "release" else f"{mode}-{face}"
         if not _stage_binary(staged_name):
+            return 1
+        if not _stage_binary(CLI_BINARY if mode == "release" else f"{mode}-cli", CLI_BINARY):
             return 1
     return 0
 

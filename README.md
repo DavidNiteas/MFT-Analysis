@@ -33,6 +33,38 @@
 
 ### `.mfta` 快照库
 
+在库页面勾选一个条目，点击「删除快照」并确认。删除已保存条目时，Studio 在同一目录复制保留的压缩块、重建索引后替换原文件，以回收空间。请预留足够存放保留数据的临时空间。删除后条目从 0 重新编号。
+
+### 从 agent 查询磁盘与快照
+
+**命令行**　运行项目的 release 构建后，在项目根目录使用 PowerShell。CLI 独立运行，查询结果写入标准输出（JSON），错误写入标准错误并返回非零退出码。
+
+```powershell
+$cli = '.\bin_release\mft-analysis-cli.exe'
+& $cli volume C:
+& $cli scan C: --limit 10                       # 实时扫描 NTFS，需要管理员权限
+& $cli snapshots '.\历史.mfta'                   # 列出库中的快照序号及元数据
+& $cli snapshot '.\历史.mfta' 0 --limit 10       # 查看根目录子项和子树大文件
+& $cli diff '.\历史.mfta' 0 1                    # 比较两个快照
+```
+
+使用 `--record ID` 查看某个目录，ID 取自上一次结果中的 `children[].record`。通过 `--help` 查看用法。
+
+**本机 MCP 服务**
+
+1. 需要分析实时 NTFS 目录和大文件时，以管理员身份启动 Studio。只查看容量或已有快照时，使用有相应读取权限的普通账户即可。
+2. 在左侧「MCP」页设置本机端口，点击「启动服务」。持有令牌的本机 agent 可以按请求选择 Studio 有权读取的磁盘和库。
+3. 在本机 agent 中添加 **Streamable HTTP** 类型的 MCP 服务，使用页面显示的 URL（默认 `http://127.0.0.1:8765/mcp`）和 Bearer token。每次启动服务都会生成新令牌。
+4. Agent 可以用 `list_drives` 枚举盘符，再向 `volume_info` 或 `scan_current` 传入 `drive`（如 `"D:"`）。`list_libraries` 默认列出「文档\MFT-Analysis」目录下的 `.mfta` 文件，也接受 `directory` 指定其他目录。向 `list_snapshots` 传入库的绝对路径 `path`，再用相同路径、序号 `index` 和采集时间 `captured_at_ms` 调用 `load_snapshot`。
+
+要保存当前扫描，调用 `create_library(path)` 在已有目录中新建空库，已有库可直接使用。把 `scan_current` 返回的 `dataset` 和目标库的 `path` 传给 `append_snapshot`，可附带 `note`。请在加载其他快照或发起下一次扫描之前保存。
+
+回读使用追加结果中的 `path`、`index` 和 `captured_at_ms`。要永久删除该条快照并回收空间，向 `delete_snapshot` 传入这三个字段及 `revision`。库发生变化时，重新调用 `list_snapshots` 并核对目标条目后再删除。
+
+`list_children` 和 `top_files` 接受返回的数据集 ID、可选的目录记录号和条数。目录列表支持 `offset` 翻页。服务每次保留一个数据集，后续查询复用同一次扫描。实时扫描沿用 8 GiB MFT 读取上限，结果中的 `coverage` 报告读取字节数和可能的不完整状态。
+
+### 快照库功能
+
 把多次扫描保存为一个 `.mfta` 文件（自研二进制容器，记录表 zstd 压缩；默认库路径「文档\MFT-Analysis\snapshots.mfta」）：
 
 - **采集**：「扫描当前」把绑定磁盘的 MFT 扫描加入库会话；点「保存」追加落盘（未保存时条目会标记「未保存」，比对/时间线分析前会自动先保存）
@@ -65,14 +97,14 @@
 
 ### 直接使用（无需构建）
 
-[`bin_release/mft-analysis-studio.exe`](./bin_release/mft-analysis-studio.exe) 是编译好的完整程序（单文件，前端已编译期嵌入，无需安装）：
+在 [GitHub Releases](https://github.com/DavidNiteas/MFT-Analysis/releases) 的 **Assets** 中下载桌面版或 CLI。桌面版已嵌入前端，可直接运行。
 
-1. 下载该文件
+1. 下载桌面版 `mft-analysis-studio.exe`。命令行用户下载 `mft-analysis-cli.exe` 并运行 `--help`。
 2. **右键 → 以管理员身份运行**
 3. 在「MFT 扫描」工作区新建扫描选择盘符；或切到「快照库分析」打开 / 新建 `.mfta` 库
 
 > 程序未做代码签名，首次运行 Windows SmartScreen 可能提示"未知发布者"，选择"仍要运行"即可。
-> `bin_release/` 中的 exe 随版本更新入库；如需最新构建，可按下方说明自行编译。
+> 首次通过 Releases 发布前，也可下载[旧版桌面程序](https://github.com/DavidNiteas/MFT-Analysis/raw/54831b1c7a159bdcba4fc315e8ccfa3f9ec51c02/bin_release/mft-analysis-studio.exe)。
 
 ### 构建
 
@@ -113,7 +145,7 @@ core/             mft-analysis-core：MFT 扫描解析 + .mfta 快照 + 演化�
 studio/           mft-analysis-studio：Tauri GUI（Rust 后端 + 窗口配置 + 图标）
 ui/               React 前端（Vite 构建，产物输出到根目录 dist/）
 build.py          统一构建入口
-bin_release/      构建产物（{mode}-{features}.exe，随版本入库）
+bin_release/      本地构建输出（由 Git 忽略）
 ```
 
 ### 安全说明
@@ -185,14 +217,14 @@ Expect a typical ±1–2% difference versus the Explorer properties page ("size 
 
 ### Use a prebuilt binary (no build needed)
 
-[`bin_release/mft-analysis-studio.exe`](./bin_release/mft-analysis-studio.exe) is the fully compiled program (single file — the frontend is embedded at compile time, no installation):
+Download the desktop app or CLI from **Assets** on the [GitHub Releases page](https://github.com/DavidNiteas/MFT-Analysis/releases). The desktop app includes the frontend.
 
-1. Download it
+1. Download `mft-analysis-studio.exe` for the desktop app. For command-line use, download `mft-analysis-cli.exe` and run it with `--help`.
 2. **Right-click → Run as administrator**
 3. Create a scan in the "MFT Scan" workbench, or open/create an `.mfta` library in the "Snapshot Library" workbench
 
 > The binary is not code-signed; Windows SmartScreen may warn about an "unknown publisher" on first run — choose "Run anyway".
-> The exe under `bin_release/` is updated with releases; build from source below if you need the latest.
+> Until the first Release is published, the [previous desktop build](https://github.com/DavidNiteas/MFT-Analysis/raw/54831b1c7a159bdcba4fc315e8ccfa3f9ec51c02/bin_release/mft-analysis-studio.exe) is also available.
 
 ### Building
 
@@ -233,7 +265,7 @@ core/             mft-analysis-core: MFT scanning/parsing + .mfta snapshots + di
 studio/           mft-analysis-studio: Tauri GUI (Rust backend + window config + icons)
 ui/               React frontend (Vite build, output to dist/ in the repository root)
 build.py          unified build entry
-bin_release/      build artifacts ({mode}-{features}.exe, tracked in git)
+bin_release/      local build output (ignored by Git)
 ```
 
 ### Safety

@@ -8,8 +8,10 @@
 
 #![windows_subsystem = "windows"]
 
+mod mcp;
 use mft_analysis_core as mft;
 use mft::Node;
+use mft::query::{get_path, top_files, volume_stats, TopFilesDto, VolumeStatsDto, TOP_FILES_WALK_CAP};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::os::windows::ffi::OsStringExt;
@@ -18,8 +20,6 @@ use std::sync::{Arc, Mutex, RwLock};
 use tauri::{AppHandle, Emitter, State};
 
 const MFT_ROOT: u64 = 5; // $MFT 记录 5 = 根目录
-const TOP_FILES_WALK_CAP: usize = 4_000_000; // 子树遍历文件数上限，防止极端情况卡死
-
 #[derive(Serialize, Clone)]
 struct DirDto {
     record: u64,
@@ -30,12 +30,6 @@ struct DirDto {
     /// 用于和卷已用空间对账。
     total_scanned: u64,
     is_dir: bool,
-}
-
-#[derive(Serialize)]
-struct TopFilesDto {
-    files: Vec<(String, u64)>,
-    truncated: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -94,21 +88,8 @@ struct DatasetInfoDto {
     scanning: bool,
 }
 
-#[derive(Serialize, Clone)]
-struct VolumeStatsDto {
-    total: u64,
-    free: u64,
-    used: u64,
-}
-
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetDiskFreeSpaceExW(
-        lpdir: *const u16,
-        lpfree_avail: *mut u64,
-        lptotal: *mut u64,
-        lpfree: *mut u64,
-    ) -> i32;
     fn GetLogicalDrives() -> u32;
     fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
 }
@@ -406,43 +387,7 @@ fn get_children(
 fn get_top_files(state: State<'_, AppState>, dataset_id: u64, record: u64) -> Result<TopFilesDto, String> {
     let ds = dataset(&state, dataset_id)?;
     let nodes = current_nodes(&ds)?;
-    if !nodes.contains_key(&record) {
-        return Err(format!("记录 {} 不存在", record));
-    }
-
-    let mut visited: HashSet<u64> = HashSet::new();
-    let mut stack = vec![record];
-    let mut files: Vec<(u64, u64)> = Vec::new();
-    let mut truncated = false;
-
-    while let Some(r) = stack.pop() {
-        if !visited.insert(r) {
-            continue;
-        }
-        if let Some(n) = nodes.get(&r) {
-            if !n.is_dir && n.self_size > 0 {
-                files.push((r, n.self_size));
-                if files.len() >= TOP_FILES_WALK_CAP {
-                    truncated = true;
-                    break;
-                }
-            }
-            for &c in &n.children {
-                stack.push(c);
-            }
-        }
-    }
-
-    files.sort_by(|a, b| b.1.cmp(&a.1));
-    files.truncate(500);
-    let list: Vec<(String, u64)> = files
-        .iter()
-        .map(|&(r, s)| (get_path(&nodes, r, ds.drive), s))
-        .collect();
-    Ok(TopFilesDto {
-        files: list,
-        truncated,
-    })
+    top_files(&nodes, record, ds.drive)
 }
 
 const PIE_MAX_SLICES: usize = 25;
@@ -607,27 +552,7 @@ fn get_chain(state: State<'_, AppState>, dataset_id: u64, record: u64) -> Result
 #[tauri::command]
 fn get_volume_stats(state: State<'_, AppState>, dataset_id: u64) -> Result<VolumeStatsDto, String> {
     let ds = dataset(&state, dataset_id)?;
-    let mut path: Vec<u16> = format!("{}:\\", ds.drive).encode_utf16().collect();
-    path.push(0);
-    let mut free_avail = 0u64;
-    let mut total = 0u64;
-    let mut free = 0u64;
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            path.as_ptr(),
-            &mut free_avail,
-            &mut total,
-            &mut free,
-        )
-    };
-    if ok == 0 {
-        return Err("获取卷空间信息失败".into());
-    }
-    Ok(VolumeStatsDto {
-        total,
-        free,
-        used: total.saturating_sub(free),
-    })
+    volume_stats(ds.drive)
 }
 
 /// 仅允许从扫描结果得到的真实路径；孤儿记录（<orphan-N>）没有对应文件系统项。
@@ -636,33 +561,6 @@ fn validate_explorer_path(path: &str) -> Result<(), String> {
         return Err("该记录没有有效路径（父链断裂的孤儿记录）".into());
     }
     Ok(())
-}
-
-/// 回溯生成完整路径。
-fn get_path(nodes: &HashMap<u64, Node>, record: u64, drive: char) -> String {
-    if record == MFT_ROOT {
-        return format!("{}:\\", drive);
-    }
-    let mut parts = vec![];
-    let mut cur = record;
-    for _ in 0..64 {
-        match nodes.get(&cur) {
-            Some(node) if cur != MFT_ROOT && !node.name.is_empty() => {
-                parts.push(node.name.clone());
-                if node.parent == cur {
-                    break;
-                }
-                cur = node.parent;
-            }
-            _ => break,
-        }
-    }
-    parts.reverse();
-    if parts.is_empty() {
-        format!("<orphan-{}>", record)
-    } else {
-        format!("{}:\\{}", drive, parts.join("\\"))
-    }
 }
 
 /// 导出文本内容到「文档\MFT-Analysis\」下（按 UTF-8 带 BOM，Excel/记事本均友好），
@@ -775,6 +673,7 @@ fn snapshot_default_path() -> Result<String, String> {
 
 #[derive(Serialize, Clone)]
 struct LibraryDto {
+    dirty: bool,
     lib_id: u64,
     path: String,
     volume_serial: u64,
@@ -814,6 +713,7 @@ struct CaptureErrorDto {
 /// 「扫描当前」把新扫描加入 pending；「保存」把 pending 追加到 path；
 /// 「另存为」把整个库（磁盘内容 + pending）复制到新路径并把会话指向新路径。
 struct Library {
+    change: Mutex<()>,
     path: Mutex<String>,
     volume_serial: u64,
     drive: Mutex<String>,
@@ -838,10 +738,11 @@ fn lib(state: &State<'_, AppState>, lib_id: u64) -> Result<Arc<Library>, String>
 fn lib_dto(lib_id: u64, l: &Library) -> LibraryDto {
     let entries = l.entries.lock().unwrap();
     LibraryDto {
+        dirty: entries.len() > l.base_count.load(Ordering::Relaxed),
         lib_id,
         path: l.path.lock().unwrap().clone(),
-        volume_serial: l.volume_serial,
-        drive: l.drive.lock().unwrap().clone(),
+        volume_serial: entries.first().map(|e| e.volume_serial).unwrap_or(l.volume_serial),
+        drive: entries.first().map(|e| e.drive.clone()).unwrap_or_else(|| l.drive.lock().unwrap().clone()),
         entries: entries
             .iter()
             .enumerate()
@@ -855,14 +756,12 @@ fn lib_dto(lib_id: u64, l: &Library) -> LibraryDto {
 async fn open_library(state: State<'_, AppState>, path: String) -> Result<LibraryDto, String> {
     let p = std::path::Path::new(&path);
     let list = mft::mfta::list_snapshots(p)?;
-    if list.is_empty() {
-        return Err("该文件中还没有快照，无法确定库的卷身份".into());
-    }
-    let volume_serial = list[0].meta.volume_serial;
-    let drive = list[0].meta.drive.clone();
+    let volume_serial = list.first().map(|e| e.meta.volume_serial).unwrap_or(0);
+    let drive = list.first().map(|e| e.meta.drive.clone()).unwrap_or_default();
     let entries: Vec<mft::mfta::SnapshotMeta> = list.into_iter().map(|e| e.meta).collect();
     let lib_id = state.alloc_id();
     let l = Arc::new(Library {
+        change: Mutex::new(()),
         path: Mutex::new(path.clone()),
         volume_serial,
         drive: Mutex::new(drive),
@@ -892,7 +791,7 @@ fn write_snapshot(
         if let Some(parent) = p.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
         }
-        mft::mfta::MftaWriter::create(p)?
+        mft::mfta::MftaWriter::create_new(p)?
     };
     writer.append_snapshot(&meta, nodes)?;
     let last = writer.entries().last().unwrap();
@@ -919,6 +818,7 @@ fn new_library(
 
     let lib_id = state.alloc_id();
     let l = Arc::new(Library {
+        change: Mutex::new(()),
         path: Mutex::new(path.clone()),
         volume_serial: info.volume_serial,
         drive: Mutex::new(info.drive.to_string()),
@@ -1019,7 +919,7 @@ fn capture_to_library(
     let info = handle.info.clone();
 
     // 卷身份预检：避免扫完才发现不能入库
-    let bound = l.volume_serial;
+    let bound = l.entries.lock().unwrap().first().map(|e| e.volume_serial).unwrap_or(l.volume_serial);
     if bound != 0 && bound != info.volume_serial {
         return Err(format!(
             "卷不匹配：该库绑定的是另一块磁盘（序列号 0x{:X}），当前 {} 盘序列号 0x{:X}",
@@ -1048,6 +948,11 @@ fn capture_to_library(
                     total_size: nodes.values().map(|n| n.self_size).sum(),
                     note,
                 };
+                let _guard = l.change.lock().unwrap();
+                if l.entries.lock().unwrap().first().is_some_and(|e| e.volume_serial != 0 && e.volume_serial != meta.volume_serial) {
+                    let _ = app.emit("capture-error", CaptureErrorDto { lib_id, dataset_id, error: "卷不匹配".into() });
+                    return;
+                }
                 let entry_index = {
                     let mut entries = l.entries.lock().unwrap();
                     entries.push(meta.clone());
@@ -1088,6 +993,7 @@ fn capture_to_library(
 #[tauri::command]
 async fn save_library(state: State<'_, AppState>, lib_id: u64) -> Result<LibraryDto, String> {
     let l = lib(&state, lib_id)?;
+    let _guard = l.change.lock().unwrap();
     // 先克隆再传参：若把 l.path.lock() 直接写进调用实参，临时守卫会活到语句结束，
     // 与 flush_pending 内部对 l.path 的加锁形成自死锁。
     let path = l.path.lock().unwrap().clone();
@@ -1116,8 +1022,12 @@ fn flush_pending(l: &Library, dst: &str, move_session: bool) -> Result<(), Strin
             if let Some(parent) = std::path::Path::new(dst).parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
             }
-            mft::mfta::MftaWriter::create(std::path::Path::new(dst))?
+            mft::mfta::MftaWriter::create_new(std::path::Path::new(dst))?
         };
+        let base = l.base_count.load(Ordering::Relaxed);
+        if !writer.entries().iter().map(|e| &e.meta).eq(l.entries.lock().unwrap()[..base].iter()) {
+            return Err("库已变更，请重新打开".into());
+        }
         for (meta, nodes) in &pending {
             writer.append_snapshot(meta, nodes)?;
         }
@@ -1140,7 +1050,30 @@ async fn save_library_as(
     dst_path: String,
 ) -> Result<LibraryDto, String> {
     let l = lib(&state, lib_id)?;
+    let _guard = l.change.lock().unwrap();
     flush_pending(&l, &dst_path, true)?;
+    Ok(lib_dto(lib_id, &l))
+}
+
+#[tauri::command]
+async fn delete_library_snapshot(state: State<'_, AppState>, lib_id: u64, index: usize,
+    captured_at_ms: u64) -> Result<LibraryDto, String> {
+    let l = lib(&state, lib_id)?;
+    let _guard = l.change.lock().unwrap();
+    let mut entries = l.entries.lock().unwrap();
+    if entries.get(index).map(|m| m.captured_at_ms) != Some(captured_at_ms) {
+        return Err("条目已变更，请重新打开库".into());
+    }
+    let base = l.base_count.load(Ordering::Relaxed);
+    if index < base {
+        let path = l.path.lock().unwrap().clone();
+        mft::mfta::delete_snapshot(std::path::Path::new(&path), index, &entries[..base])?;
+        l.base_count.store(base - 1, Ordering::Relaxed);
+    } else {
+        l.pending.lock().unwrap().remove(index - base);
+    }
+    entries.remove(index);
+    drop(entries);
     Ok(lib_dto(lib_id, &l))
 }
 
@@ -1161,10 +1094,12 @@ async fn library_entry_dataset(
     index: usize,
 ) -> Result<LoadedEntryDto, String> {
     let l = lib(&state, lib_id)?;
+    let _guard = l.change.lock().unwrap();
     let base = l.base_count.load(Ordering::Relaxed);
     if index < base {
         let path = l.path.lock().unwrap().clone();
         let (meta, nodes) = mft::mfta::load_snapshot(std::path::Path::new(&path), index)?;
+        if l.entries.lock().unwrap().get(index) != Some(&meta) { return Err("库已变更，请重新打开".into()); }
         let drive = meta.drive.chars().next().unwrap_or('C');
         let (dataset_id, _) =
             state.register_loaded_dataset(drive, meta.volume_serial, meta.bytes_per_cluster, nodes);
@@ -1268,8 +1203,11 @@ fn main() {
 
     tauri::Builder::default()
         .manage(state)
+        .manage(mcp::Service::default())
         .invoke_handler(tauri::generate_handler![
             scan_start,
+            mcp::mcp_start, mcp::mcp_stop, mcp::mcp_status,
+            delete_library_snapshot,
             scan_cancel,
             scan_progress,
             get_dataset_info,

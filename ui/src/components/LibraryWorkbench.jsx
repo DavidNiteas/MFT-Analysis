@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import * as api from '../api.js'
 import TreeFilesPane from './TreeFilesPane.jsx'
-import { NewLibraryOverlay, DiffOverlay, TimelineOverlay } from './overlays.jsx'
+import { NewLibraryOverlay, ScanConfigOverlay, DiffOverlay, TimelineOverlay } from './overlays.jsx'
 import { fmtTime, humanSize } from '../shared.jsx'
 
 // 快照库分析工作区：顶部标签页（每标签 = 一个 .mfta 库）+ 三栏布局。
@@ -93,6 +93,21 @@ export default function LibraryWorkbench({ lang, onOpStart, opText, setInfoTarge
 
   const active = tabs.find((tb) => tb.libId === activeId)
   const activeChecked = checked[activeId] || []
+  const [deleting, setDeleting] = useState(false)
+  async function deleteEntry() {
+    const { tab, entry } = overlay
+    setDeleting(true)
+    try {
+      const dto = await api.deleteLibrarySnapshot(tab.libId, entry)
+      patchTab(tab.libId, { entries: dto.entries, dirty: dto.dirty })
+      setChecked(c => ({ ...c, [tab.libId]: [] }))
+      setSel(cur => cur?.libId === tab.libId ? null : cur)
+      setInfoTarget(null)
+      setOverlay(null)
+      opText(lang === 'zh' ? '已删除快照' : 'Snapshot deleted', false)
+    } catch (e) { setOverlay(null); opText(String(e), true) }
+    finally { setDeleting(false) }
+  }
 
   // capture-done：首扫或「扫描当前」完成 → 更新条目并装载新数据集
   useEffect(() => {
@@ -103,6 +118,8 @@ export default function LibraryWorkbench({ lang, onOpStart, opText, setInfoTarge
         tb.libId === lib_id
           ? {
               ...tb,
+              drive: entry.drive,
+              volume_serial: entry.volume_serial,
               loading: false,
               entries: tb.entries.some((e) => e.index === entry.index)
                 ? tb.entries
@@ -236,12 +253,14 @@ export default function LibraryWorkbench({ lang, onOpStart, opText, setInfoTarge
   }
 
   // ── 扫描当前 ──
-  const captureCurrent = async () => {
+  const captureCurrent = async (selectedDrive = active?.drive, limitGb = DEFAULT_LIMIT_GB) => {
     if (!active || active.loading) return
+    if (!selectedDrive) { setOverlay({ kind: 'pick-drive' }); return }
+    setOverlay(null)
     try {
-      const drive = (active.drive || 'C').replace(/:$/, '')[0]
-      const r = await api.captureToLibrary(active.libId, drive, DEFAULT_LIMIT_GB, '')
-      patchTab(active.libId, { dirty: true })
+      const drive = selectedDrive.replace(/:$/, '')[0]
+      const r = await api.captureToLibrary(active.libId, drive, limitGb, '')
+      patchTab(active.libId, { loading: true, dirty: true })
       onOpStart(r.dataset_id, `${drive}: → ${active.title}`)
       opText(t.capturing(drive), false)
       setInfoTarget(r.dataset_id)
@@ -372,7 +391,10 @@ export default function LibraryWorkbench({ lang, onOpStart, opText, setInfoTarge
                 )}
               </div>
               <div className="lib-left-foot">
-                <button className="act" onClick={captureCurrent} disabled={active.loading}>
+                <button className="act" disabled={active.loading || activeChecked.length !== 1} onClick={() => setOverlay({ kind: 'delete', tab: active, entry: active.entries.find(e => e.index === activeChecked[0]) })}>
+                  {lang === 'zh' ? '删除快照' : 'Delete snapshot'}
+                </button>
+                <button className="act" onClick={() => captureCurrent()} disabled={active.loading}>
                   {t.capture}
                 </button>
                 <button className="act" onClick={runDiff} disabled={active.loading}>
@@ -402,6 +424,13 @@ export default function LibraryWorkbench({ lang, onOpStart, opText, setInfoTarge
       {overlay?.kind === 'new' && (
         <NewLibraryOverlay lang={lang} onConfirm={createLibrary} onClose={() => setOverlay(null)} />
       )}
+      {overlay?.kind === 'pick-drive' && <ScanConfigOverlay lang={lang} onConfirm={captureCurrent} onClose={() => setOverlay(null)} />}
+      {overlay?.kind === 'delete' && <div className="pie-overlay"><div className="pie-modal snap-modal" role="dialog" aria-modal="true">
+        <h3>{lang === 'zh' ? '永久删除此快照？' : 'Permanently delete this snapshot?'}</h3>
+        <p>{overlay.tab.title} · #{overlay.entry.index} · {fmtTime(overlay.entry.captured_at_ms)}</p>
+        <button className="mini" disabled={deleting} onClick={() => setOverlay(null)}>{lang === 'zh' ? '取消' : 'Cancel'}</button>
+        <button className="act" disabled={deleting} onClick={deleteEntry}>{lang === 'zh' ? '确认删除' : 'Delete'}</button>
+      </div></div>}
       {overlay?.kind === 'diff' && (
         <DiffOverlay
           lang={lang}

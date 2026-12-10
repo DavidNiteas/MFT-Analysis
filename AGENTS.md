@@ -11,5 +11,5 @@
   - 默认（无 flag）= `cargo check --workspace`（最轻动作，零回归）
 - 前端增量门：UI 源 hash（build.py `UI_PATTERNS`）未变且 `dist/index.html` 存在 → 跳过 npm build
 - alpha 测试：`python bin_test/build-test.py`（bin_test 布局：增量 hash 状态机 + dist 同步到 `bin_test/ui/` + 产物 `bin_test/mft-studio-alpha-test-desktop.exe`，改前端/后端后重跑即可增量拿新 exe）
-- 官方产物：`bin_release/`（release 用正式发布名 `mft-analysis-studio.exe`，其余 `{mode}-{features}`）；仅 `bin_release/mft-analysis-studio.exe` 入库随版本更新，其余生成物（`bin_test/`、alpha 产物、`.ui-state.json`）均 gitignore
+- 本地构建产物位于 `bin_release/`，整个目录由 Git 忽略。推送正式版本标签（如 `v0.1.0`）后，GitHub Actions 在 Windows 上运行统一构建和测试，将 `mft-analysis-studio.exe` 与 `mft-analysis-cli.exe` 作为该标签的 Release 附件发布。
 - 运行期开关：无（本项目 dist 为编译期嵌入；desktop 真热更可后续接 tauri CLI dev 流）

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api.js'
 import ActivityBar from './components/ActivityBar.jsx'
+import McpSettings from './components/McpSettings.jsx'
 import StatusBar from './components/StatusBar.jsx'
 import ScanWorkbench from './components/ScanWorkbench.jsx'
 import LibraryWorkbench from './components/LibraryWorkbench.jsx'
@@ -186,6 +187,7 @@ export default function App() {
           onToggleLang={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))}
         />
         <div className="workspace">
+          <div className="ws-page" style={{ display: workspace === 'mcp' ? 'flex' : 'none' }}><McpSettings lang={lang} /></div>
           {/* 两个工作区常驻挂载，仅显隐切换：保留各自的标签页与滚动状态 */}
           <div className="ws-page" style={{ display: workspace === 'scan' ? 'flex' : 'none' }}>
             <ScanWorkbench
