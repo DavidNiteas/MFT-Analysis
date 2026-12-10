@@ -15,6 +15,7 @@
 维度矩阵与产物（落 bin_release/）：
   release    × desktop → bin_release/mft-analysis-studio.exe   （正式发布名，嵌入完整前端 dist）
   alpha-test × desktop → bin_release/alpha-test-desktop.exe    （测试产物，命名 {mode}-{face}，可覆盖）
+  同步构建 CLI：release → bin_release/mft-analysis-cli.exe；alpha-test → bin_release/alpha-test-cli.exe。
 
 前端 dist 增量门：UI 源 hash（UI_PATTERNS）未变且 dist/index.html 存在 → 跳过 npm build。
 alpha-test 的热更新编排（外挂 dist 同步 + 增量状态机）见 bin_test/build-test.py。
